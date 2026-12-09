@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Install Kontofux with Flatpak</title>
+<style>
+  :root { --fg: #1c1c1c; --bg: #fafafa; --muted: #555; --code-bg: #ececec; --link: #1a5fb4; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #f0f0f0; --bg: #1e1e1e; --muted: #bbb; --code-bg: #303030; --link: #99c1f1; }
+  }
+  body { font-family: system-ui, sans-serif; line-height: 1.5; color: var(--fg); background: var(--bg);
+         max-width: 46rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+  a { color: var(--link); }
+  code, pre { font-family: ui-monospace, monospace; background: var(--code-bg); border-radius: 4px; }
+  code { padding: 0 0.2em; overflow-wrap: anywhere; }
+  pre { padding: 0.75rem; overflow-x: auto; }
+  pre code { padding: 0; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 0.3rem 0.5rem 0.3rem 0; vertical-align: top; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Install Kontofux with Flatpak</h1>
+  <p>Kontofux, banking for GNOME, is distributed by its developers through this
+  Flatpak repository, not through Flathub. Newest version: <strong>@VERSION@</strong>
+  (<a href="https://github.com/kontofux/kontofux">source and releases</a>).</p>
+</header>
+<main>
+  <h2>With GNOME Software</h2>
+  <ol>
+    <li>Download <a href="io.github.kontofux.Kontofux.flatpakref" download>io.github.kontofux.Kontofux.flatpakref</a>.</li>
+    <li>Open the downloaded file. GNOME Software shows Kontofux; choose “Install”.
+    The GNOME runtime it needs comes from Flathub, which is added if you don’t have it.</li>
+  </ol>
+  <p>Updates then arrive like all others in GNOME Software.</p>
+
+  <h2>On the command line</h2>
+  <pre tabindex="0"><code>flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak remote-add --user --if-not-exists kontofux @SITE_URL@/kontofux.flatpakrepo
+flatpak install --user kontofux io.github.kontofux.Kontofux</code></pre>
+  <p>Update with <code>flatpak update</code>. Start Kontofux from your desktop or with
+  <code>flatpak run io.github.kontofux.Kontofux</code>.</p>
+
+  <h2>From a release file</h2>
+  <p>Each <a href="https://github.com/kontofux/kontofux/releases">release</a> also
+  carries the app as a single file,
+  <code>io.github.kontofux.Kontofux-<var>version</var>-x86_64.flatpak</code>.
+  Installed with <code>flatpak install --user</code> and the file name, or by opening
+  it in GNOME Software, it receives its updates from this repository as well.</p>
+
+  <h2>Signing key</h2>
+  <p>The repository and every version in it are signed. Flatpak checks the signatures
+  with the key that comes with the files above; it is also available as
+  <a href="kontofux.gpg" download>kontofux.gpg</a>. Its fingerprint:</p>
+  <p><code>@FINGERPRINT@</code></p>
+
+  <h2>Versions in this repository</h2>
+  <table>
+    <caption class="muted">Newest first. Each row is a release and the commit that installs it.</caption>
+    <thead><tr><th scope="col">Version</th><th scope="col">Commit</th></tr></thead>
+    <tbody>
+@RELEASES@
+    </tbody>
+  </table>
+  <p>To go back to an earlier version, run
+  <code>flatpak update --commit=<var>commit</var> io.github.kontofux.Kontofux</code>
+  and keep it there with <code>flatpak mask io.github.kontofux.Kontofux</code>
+  (<code>flatpak mask --remove io.github.kontofux.Kontofux</code> lets updates in again).</p>
+</main>
+<footer>
+  <p class="muted">This page uses no cookies, scripts or external resources. It is
+  served by GitHub Pages, which, like any web host, receives your requests.</p>
+</footer>
+</body>
+</html>

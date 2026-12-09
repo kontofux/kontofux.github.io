@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Publishes the Flatpak repository at https://kontofux.github.io/flatpak/
+# from the newest three published releases of kontofux/kontofux. Started by
+# hand after publishing a release (README.md, "Publishing"):
+#
+#   fetch    picks the releases, downloads their bundles and verifies the
+#            checksums and build-provenance attestations (no secrets);
+#   build    builds and signs the repository from scratch and writes the
+#            site (environment flatpak-signing: approval, signing key);
+#   deploy   deploys the site to GitHub Pages (environment github-pages);
+#   verify   checks the live site in a fresh container against the
+#            committed public key.
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: >-
+          Publish even if the site already serves the newest releases (after
+          a change to this repository or to the signing key)
+        type: boolean
+        default: false
+
+permissions: {}
+
+# Never two publishes at once; a second one waits for the first.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    name: Fetch and verify releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.select.outputs.publish }}
+      manifest: ${{ steps.fetch.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select the releases
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          . tools/common.sh
+          gh api --paginate "repos/$SOURCE_REPO/releases?per_page=100" | tools/select-releases.sh >selected.tsv
+          cat selected.tsv
+          publish=true
+          if [ "$REBUILD" != true ] \
+            && curl --fail --silent --location --proto '=https' --output live.json "$SITE_URL/releases.json" \
+            && jq -r '.releases[] | [.tag, .version] | @tsv' live.json | cmp -s - selected.tsv; then
+            publish=false
+            echo "::notice::The site already serves these releases. Run with \"rebuild\" to publish them again."
+          fi
+          echo "publish=$publish" >>"$GITHUB_OUTPUT"
+
+      - name: Download and verify the bundles
+        id: fetch
+        if: steps.select.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tools/fetch-releases.sh selected.tsv bundles
+          cat bundles/manifest.tsv
+          echo "manifest=$(jq -R -s -c . bundles/manifest.tsv)" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.select.outputs.publish == 'true'
+        with:
+          name: bundles
+          path: bundles/
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Build and sign the repository
+    needs: fetch
+    if: needs.fetch.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    # Required reviewer and the secret FLATPAK_SIGNING_KEY (docs/setup.md).
+    environment: flatpak-signing
+    # MAINTAINER: raise the digest deliberately to the current one of
+    # debian:trixie-slim, the "Digest" of
+    #   docker buildx imagetools inspect debian:trixie-slim
+    container:
+      image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 # trixie-slim
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      commit: ${{ steps.site.outputs.commit }}
+      version: ${{ steps.site.outputs.version }}
+    steps:
+      - name: Install Flatpak, OSTree and GnuPG
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates flatpak ostree gnupg jq python3 python3-gi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundles
+          path: bundles
+
+      # The bundles are the files fetch verified: its manifest (checksums)
+      # came through the job outputs; build-repo.sh checks every file.
+      - name: Check the artifact against the verified manifest
+        env:
+          MANIFEST: ${{ needs.fetch.outputs.manifest }}
+        run: printf '%s' "$MANIFEST" | jq -j . | cmp - bundles/manifest.tsv
+
+      - name: Import the signing key
+        id: key
+        env:
+          FLATPAK_SIGNING_KEY: ${{ secrets.FLATPAK_SIGNING_KEY }}
+        run: |
+          key_id="$(tools/import-signing-key.sh "$RUNNER_TEMP/gnupg" flatpak/kontofux.gpg)"
+          echo "id=$key_id" >>"$GITHUB_OUTPUT"
+
+      - name: Build the repository and the site
+        id: site
+        env:
+          KEY_ID: ${{ steps.key.outputs.id }}
+        run: |
+          tools/build-repo.sh _site/flatpak/repo "$RUNNER_TEMP/gnupg" "$KEY_ID" \
+            flatpak/kontofux.gpg bundles commits.tsv
+          tools/build-site.sh _site flatpak/kontofux.gpg commits.tsv
+          IFS=$'\t' read -r _ version commit < <(tail -n 1 commits.tsv)
+          echo "commit=$commit" >>"$GITHUB_OUTPUT"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: Remove the signing key
+        if: always()
+        run: |
+          gpgconf --homedir "$RUNNER_TEMP/gnupg" --kill all || true
+          rm -rf "$RUNNER_TEMP/gnupg"
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write # deploy the site
+      id-token: write # deploy-pages proves the deployment's origin with an OIDC token
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}flatpak/
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  verify:
+    name: Verify the live site
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    # The same image as build (see there).
+    container:
+      image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 # trixie-slim
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Flatpak, OSTree and GnuPG
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl flatpak ostree gnupg jq python3 python3-gi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify
+        env:
+          COMMIT: ${{ needs.build.outputs.commit }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: tools/verify-site.sh flatpak/kontofux.gpg "$COMMIT" "$VERSION"
