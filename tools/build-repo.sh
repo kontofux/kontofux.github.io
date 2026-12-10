@@ -29,6 +29,8 @@ set -euo pipefail
 tools="$(dirname -- "${BASH_SOURCE[0]}")"
 # shellcheck source=tools/common.sh
 . "$tools/common.sh"
+# flatpak and ostree sign through GPGME, which runs gpg and gpg-agent.
+require_commands flatpak ostree python3 gpg gpg-agent gpgconf sha256sum
 
 [ $# -eq 6 ] || die "usage: $0 REPO GNUPGHOME KEY-ID PUBLIC-KEY BUNDLES COMMITS.tsv"
 repo="$1"

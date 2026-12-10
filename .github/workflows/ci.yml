@@ -70,19 +70,22 @@ jobs:
 
       - uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
 
+  # In the image and with the packages of the Publish jobs build and verify,
+  # so a tool missing there fails here first (tests/test-workflows.sh checks
+  # that the images agree).
   test:
     name: Tests
     runs-on: ubuntu-latest
+    container:
+      image: debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 # trixie-slim
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install PyGObject
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-gi
+      - name: Install Flatpak, OSTree and GnuPG
+        run: tools/install-packages.sh
 
       - name: Run the tests
         run: tests/run.sh

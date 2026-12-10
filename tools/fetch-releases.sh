@@ -18,6 +18,7 @@ set -euo pipefail
 
 # shellcheck source=tools/common.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+require_commands gh sha256sum awk
 
 [ $# -eq 2 ] || die "usage: $0 SELECTED.tsv DEST"
 selected="$1"

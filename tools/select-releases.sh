@@ -13,6 +13,7 @@ set -euo pipefail
 
 # shellcheck source=tools/common.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+require_commands jq
 
 selected="$(jq -s -r \
     --arg version_re "$VERSION_RE" \

@@ -203,8 +203,11 @@ release contract together.
 - [`site/`](site): the pages' templates.
 - [`flatpak/kontofux.gpg`](flatpak/kontofux.gpg): the repository's public
   key, the trust anchor of every check.
-- [`tests/`](tests): `tests/run.sh` runs them (needs GnuPG, jq and PyGObject;
-  no network, no Flatpak installation).
+- [`tests/`](tests): `tests/run.sh` runs them (needs the packages
+  [`tools/install-packages.sh`](tools/install-packages.sh) installs: GnuPG,
+  Flatpak, OSTree, jq and PyGObject; no network, no Flatpak installation).
+  CI runs them in the container image of the Publish jobs, with the same
+  packages.
 - [`docs/setup.md`](docs/setup.md): one-time GitHub settings;
   [`docs/signing-key.md`](docs/signing-key.md): the signing key.
 
