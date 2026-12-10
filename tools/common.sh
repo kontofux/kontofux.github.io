@@ -41,6 +41,16 @@ die() {
     exit 1
 }
 
+# Stops unless every named command is available. The scripts call it first:
+# a missing tool would otherwise surface later as a misleading error, e.g. a
+# failed check whose stderr is hidden.
+require_commands() {
+    local tool
+    for tool in "$@"; do
+        command -v "$tool" >/dev/null || die "$tool is missing; install it first"
+    done
+}
+
 # The fingerprint of the primary key in an OpenPGP public key file, read
 # with an empty temporary GnuPG home so no keyring of the user is touched.
 primary_fingerprint() {

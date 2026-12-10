@@ -19,6 +19,7 @@ umask 077
 
 # shellcheck source=tools/common.sh
 . "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+require_commands gpg gpg-agent gpgconf gpgv awk base64 realpath
 
 [ $# -eq 2 ] || die "usage: $0 GNUPGHOME PUBLIC-KEY"
 home="$1"

@@ -31,6 +31,8 @@ set -euo pipefail
 tools="$(dirname -- "${BASH_SOURCE[0]}")"
 # shellcheck source=tools/common.sh
 . "$tools/common.sh"
+# ostree and flatpak verify signatures through GPGME, which runs gpg.
+require_commands curl ostree flatpak python3 jq gpg base64 realpath
 
 readonly ATTEMPTS=20
 readonly RETRY_SECONDS=30

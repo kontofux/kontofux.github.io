@@ -19,6 +19,7 @@ tools="$(dirname -- "${BASH_SOURCE[0]}")"
 templates="$tools/../site"
 # shellcheck source=tools/common.sh
 . "$tools/common.sh"
+require_commands gpg gpgconf jq awk base64 du
 
 # GitHub Pages serves sites of at most 1 GB.
 readonly SIZE_LIMIT=1000000000
