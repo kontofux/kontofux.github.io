@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Tests what the Publish job build runs: tools/import-signing-key.sh (the
-# gate the CI secret passes), tools/build-repo.sh (with bundles made the way
-# the release contract asks) and tools/build-site.sh, with throwaway keys
-# made of the same parts as the real one: a certify-only primary key with a
-# signing subkey. Ed25519 instead of RSA 4096 only to be fast. Everything
+# gate the CI secret passes), then the job's steps as publish.yml has them,
+# which call tools/build-repo.sh (with bundles made the way the release
+# contract asks) and tools/build-site.sh, with throwaway keys made of the
+# same parts as the real one: a certify-only primary key with a signing
+# subkey. Ed25519 instead of RSA 4096 only to be fast. Everything
 # lives in one temporary directory, Flatpak's installations too (only its
 # build commands run).
 
@@ -128,12 +129,71 @@ else
     not_ok "without gpgv: $out"
 fi
 
-# --- build-repo.sh ----------------------------------------------------------------
+# --- The Publish job build -----------------------------------------------------------
+# Its steps run as publish.yml has them, read from the file: in a checkout
+# with the scripts, the site's templates and the committed public key (here
+# the test key), with the workflow's relative paths, environment and bash
+# options, and with the umask of a container step. The site doesn't exist
+# before the build, as on a fresh runner.
+publish="$here/../.github/workflows/publish.yml"
+workspace="$tmp/workspace"
+runner_temp="$tmp/runner-temp"
+mkdir -p "$workspace/flatpak" "$runner_temp"
+cp -R -- "$here/../tools" "$here/../site" "$workspace/"
+cp -- "$tmp/key.pub" "$workspace/flatpak/kontofux.gpg"
+homes+=("$runner_temp/gnupg")
+
+# Prints the run: script of the step named $1 in publish.yml, a block
+# (run: |) without its indentation or a single line.
+step_script() {
+    awk -v name="$1" '
+        !found {
+            if ($0 ~ /^ *- name: / && substr($0, index($0, "- name: ") + 8) == name) found = 1
+            next
+        }
+        !block && /^ *- / { exit }
+        !block && /^ *run: \|$/ { block = 1; indent = -1; next }
+        !block && /^ *run: / { sub(/^ *run: /, ""); print; exit }
+        block {
+            if ($0 ~ /^ *$/) { print ""; next }
+            match($0, /^ */)
+            if (indent < 0) indent = RLENGTH
+            if (RLENGTH < indent) exit
+            print substr($0, indent + 1)
+        }
+    ' "$publish"
+}
+
+# Runs the step named $1 in the workspace as GitHub runs a bash step, with
+# the further arguments (NAME=VALUE) as its env:. Its outputs go to
+# $tmp/step-output.
+run_step() {
+    local name="$1"
+    shift
+    step_script "$name" >"$tmp/step.sh"
+    [ -s "$tmp/step.sh" ] || {
+        echo "publish.yml has no step \"$name\" with a run: script" >&2
+        return 1
+    }
+    : >"$tmp/step-output"
+    (
+        cd -- "$workspace"
+        umask 022
+        env RUNNER_TEMP="$runner_temp" GITHUB_OUTPUT="$tmp/step-output" "$@" \
+            bash --noprofile --norc -eo pipefail "$tmp/step.sh"
+    )
+}
+
+# The output $1 of the step run last.
+step_output() {
+    sed -n "s/^$1=//p" "$tmp/step-output"
+}
+
 # Two releases made as the release contract asks (README.md): exported to a
-# repository without signatures, then bundled. $tmp/bundles is laid out as
-# fetch-releases.sh writes it.
+# repository without signatures, then bundled, into bundles/ as
+# fetch-releases.sh writes it and the job downloads it.
 app_ref="app/io.github.kontofux.Kontofux/x86_64/stable"
-bundles="$tmp/bundles"
+bundles="$workspace/bundles"
 mkdir "$bundles"
 ostree --repo="$tmp/app-repo" init --mode=archive
 make_bundle() {
@@ -164,12 +224,43 @@ old_commit="$(ostree --repo="$tmp/app-repo" rev-parse "$app_ref")"
 make_bundle 1.1.0
 new_commit="$(ostree --repo="$tmp/app-repo" rev-parse "$app_ref")"
 
-repo="$tmp/repo"
-if "$tools/build-repo.sh" "$repo" "$tmp/import-good" "$subkey" "$tmp/key.pub" "$bundles" "$tmp/repo-commits.tsv" >/dev/null; then
-    ok "build-repo.sh runs"
+# The manifest as fetch passes it through its job outputs.
+manifest="$(jq -R -s -c . "$bundles/manifest.tsv")"
+if run_step "Check the artifact against the verified manifest" MANIFEST="$manifest"; then
+    ok "the manifest passes through the job outputs unchanged"
 else
-    not_ok "build-repo.sh failed"
+    not_ok "the manifest check refuses the manifest fetch passed on"
 fi
+
+key_id=""
+if run_step "Import the signing key" FLATPAK_SIGNING_KEY="$(cat "$tmp/key.ci")" >/dev/null; then
+    key_id="$(step_output id)"
+fi
+if [ "$key_id" = "$subkey" ]; then
+    ok "the step \"Import the signing key\" gives the subkey's fingerprint"
+else
+    not_ok "the step \"Import the signing key\" gave \"$key_id\""
+fi
+
+if run_step "Build the repository and the site" KEY_ID="$key_id" >/dev/null; then
+    ok "the step \"Build the repository and the site\" runs"
+else
+    not_ok "the step \"Build the repository and the site\" failed"
+fi
+check "the build step outputs the newest commit" test "$(step_output commit)" = "$new_commit"
+check "the build step outputs the newest version" test "$(step_output version)" = "1.1.0"
+
+# What upload-pages-artifact uploads: the site (path: _site).
+site="$workspace/_site"
+repo="$site/flatpak/repo"
+commits_tsv="$workspace/commits.tsv"
+
+# upload-pages-artifact leaves out hidden files, and Pages takes only files
+# and directories. Checked before the client below reads the repository.
+uploadable() {
+    [ -d "$site" ] && [ -z "$(find "$site" -mindepth 1 \( -name '.*' -o ! -type f ! -type d \) -print -quit)" ]
+}
+check "the site holds only files and directories, none hidden" uploadable
 
 # A client that trusts only the public key, as verify-site.sh checks the
 # live site.
@@ -178,7 +269,7 @@ ostree --repo="$client" init --mode=bare-user-only
 ostree --repo="$client" remote add --set=gpg-verify=true --set=gpg-verify-summary=true \
     --gpg-import="$tmp/key.pub" test "file://$repo" >/dev/null
 commits_listed() {
-    [ "$(cat "$tmp/repo-commits.tsv")" = "$(printf 'v1.0.0\t1.0.0\t%s\nv1.1.0\t1.1.0\t%s' "$old_commit" "$new_commit")" ]
+    [ "$(cat "$commits_tsv")" = "$(printf 'v1.0.0\t1.0.0\t%s\nv1.1.0\t1.1.0\t%s' "$old_commit" "$new_commit")" ]
 }
 newest_through_delta() {
     ostree --repo="$client" pull --require-static-deltas test "$app_ref" >/dev/null 2>&1 \
@@ -197,18 +288,6 @@ check "the newest commit is signed" signed "$new_commit"
 check "the older commit is signed" signed "$old_commit"
 check "the summary lists the delta from the older commit" delta_listed
 
-# --- build-site.sh ----------------------------------------------------------------
-site="$tmp/site"
-mkdir -p "$site/flatpak/repo"
-: >"$site/flatpak/repo/summary"
-c1="$(printf 'a%.0s' {1..64})"
-c2="$(printf 'b%.0s' {1..64})"
-printf 'v1.0.0\t1.0.0\t%s\nv1.1.0\t1.1.0\t%s\n' "$c1" "$c2" >"$tmp/commits.tsv"
-if "$tools/build-site.sh" "$site" "$tmp/key.pub" "$tmp/commits.tsv" >/dev/null; then
-    ok "build-site.sh runs"
-else
-    not_ok "build-site.sh failed"
-fi
 flatpak_dir="$site/flatpak"
 index="$flatpak_dir/index.html"
 ref_file="$flatpak_dir/io.github.kontofux.Kontofux.flatpakref"
@@ -217,16 +296,15 @@ grouped="$(printf '%s\n' "$primary" | sed 's/.\{4\}/& /g; s/ $//')"
 carries_key() { sed -n 's/^GPGKey=//p' "$1" | base64 -d | cmp -s - "$tmp/key.pub"; }
 index_filled_in() {
     grep -qF "Newest version: <strong>1.1.0</strong>" "$index" && grep -qF "$grouped" "$index" \
-        && grep -qF "<code>$c1</code>" "$index" && ! grep -q '@[A-Z_]*@' "$index"
+        && grep -qF "<code>$old_commit</code>" "$index" && ! grep -q '@[A-Z_]*@' "$index"
 }
 newest_first() {
-    [ "$(grep -n "$c2" "$index" | cut -d: -f1)" -lt "$(grep -n "$c1" "$index" | cut -d: -f1)" ]
+    [ "$(grep -n "$new_commit" "$index" | cut -d: -f1)" -lt "$(grep -n "$old_commit" "$index" | cut -d: -f1)" ]
 }
 releases_json() {
     [ "$(jq -r '.releases | map("\(.tag) \(.version) \(.commit)") | join(",")' "$flatpak_dir/releases.json")" \
-        = "v1.0.0 1.0.0 $c1,v1.1.0 1.1.0 $c2" ]
+        = "v1.0.0 1.0.0 $old_commit,v1.1.0 1.1.0 $new_commit" ]
 }
-
 for file in "$flatpak_dir/kontofux.flatpakrepo" "$ref_file"; do
     check "${file##*/} carries the key" carries_key "$file"
     check "${file##*/} names the repository" grep -qx 'Url=https://kontofux.github.io/flatpak/repo/' "$file"
@@ -240,12 +318,23 @@ check "index.html is filled in" index_filled_in
 check "index.html lists the newest release first" newest_first
 check "the root index.html exists" test -f "$site/index.html"
 
+if run_step "Remove the signing key" >/dev/null 2>&1 && [ ! -e "$runner_temp/gnupg" ]; then
+    ok "the step \"Remove the signing key\" removes the GnuPG home"
+else
+    not_ok "the step \"Remove the signing key\" leaves the GnuPG home"
+fi
+
 printf 'v1.0.0\t1.0.0\t<script>\n' >"$tmp/bad.tsv"
 if "$tools/build-site.sh" "$site" "$tmp/key.pub" "$tmp/bad.tsv" >/dev/null 2>&1; then
     not_ok "build-site.sh accepts a malformed commit"
 else
     ok "build-site.sh refuses a malformed commit"
 fi
+if "$tools/build-repo.sh" "$repo" "$tmp/import-good" "$subkey" "$tmp/key.pub" "$bundles" "$tmp/again.tsv" >/dev/null 2>&1; then
+    not_ok "build-repo.sh builds into an existing repository"
+else
+    ok "build-repo.sh refuses an existing repository"
+fi
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
-echo "PASS: import-signing-key.sh, build-repo.sh, build-site.sh"
+echo "PASS: import-signing-key.sh and the Publish job build"
