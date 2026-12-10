@@ -49,6 +49,9 @@ sign=(--gpg-sign="$key_id" --gpg-homedir="$gnupg_home")
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 
+# The Publish job builds it at _site/flatpak/repo, in a site that doesn't
+# exist yet; ostree creates only the last directory.
+mkdir -p -- "$(dirname -- "$repo")"
 ostree --repo="$repo" init --mode=archive
 : >"$commits_tsv"
 commits=()
